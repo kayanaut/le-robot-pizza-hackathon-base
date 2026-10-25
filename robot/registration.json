@@ -1,0 +1,62 @@
+{
+ "created": "2026-10-25T05:08:41",
+ "robot_T_table": {
+  "R": [
+   [
+    -0.12829,
+    -0.99174
+   ],
+   [
+    0.99174,
+    -0.12829
+   ]
+  ],
+  "t_mm": [
+   71.98,
+   -8.45
+  ],
+  "yaw_deg": 97.37,
+  "z_table_mm": 0.0
+ },
+ "note": "robot_xy_mm = R @ table_xy_mm + t_mm; robot_z_mm = table_z_mm + z_table_mm",
+ "rest_q_file": "robot/rest_q.json",
+ "method": "v2: v1 corrected by a 2D rigid fit from hover-check episode 20261025-022432_hover_check: fingertips seen by the overhead camera at the probe hover (597,259) px and cheese hover (506,300) px, back-projected at the FK tip height, vs FK of the measured joints. Residual ~1 mm at both points; yaw uncertain by about +-5 deg (two points 110 mm apart), so expect ~2 cm error far from them (pizza centre). Height is re-measured by the touch-down probe on every pick.",
+ "checks": {
+  "hover_offsets_before_mm": {
+   "probe": [
+    4.2,
+    -41.2
+   ],
+   "cheese": [
+    -6.8,
+    -32.0
+   ]
+  },
+  "pan_axis_table_mm": [
+   12.6,
+   31.8
+  ]
+ },
+ "previous": {
+  "file": "robot/logs/registration_v1_rest_pose.json",
+  "robot_T_table": {
+   "R": [
+    [
+     0.0,
+     -1.0
+    ],
+    [
+     1.0,
+     0.0
+    ]
+   ],
+   "t_mm": [
+    125.02,
+    2.57
+   ],
+   "yaw_deg": -90.0,
+   "z_table_mm": 0.0
+  },
+  "method": "single observation: overhead camera fingertip pixel (686, 237.5) at the rest pose, forward kinematics of the read joints, yaw assumed -90 deg (robot faces the camera along the F->R line), base on the table (z=0). Fingertip height is re-measured by the touch-down probe at run time."
+ }
+}

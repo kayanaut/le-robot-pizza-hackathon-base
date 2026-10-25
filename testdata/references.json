@@ -1,0 +1,50 @@
+{
+  "schema": "pizza_vision.references/v1",
+  "note": "Hand-marked on zoomed crops of one 1280x720 baseline frame, independently of the detector (crosshair tiles with 1 px ticks; offsets read by eye). Valid for every frame captured while the scene was static: the objects did not move during these captures.",
+  "marked_by": "Claude, visual reading (not a human annotator). Add your own with `pizza-vision annotate`.",
+  "scenes": {
+    "static_2026-10-25": {
+      "marked_on": "testdata/frames/baseline/20261025-002234-000268.png",
+      "frame_globs": {
+        "baseline": "testdata/frames/baseline/*.png",
+        "distractors_people": "testdata/frames/distractors_people/*.png",
+        "lighting_auto": "testdata/frames/lighting_auto/*.png",
+        "lighting_exposure_x2": "testdata/frames/lighting_exposure_x2/*.png",
+        "lighting_exposure_x4": "testdata/frames/lighting_exposure_x4/*.png",
+        "lighting_exposure_x04": "testdata/frames/lighting_exposure_x04/*.png",
+        "lighting_exposure_x02": "testdata/frames/lighting_exposure_x02/*.png",
+        "lighting_wb_2800K_warm": "testdata/frames/lighting_wb_2800K_warm/*.png",
+        "lighting_wb_6500K_cool": "testdata/frames/lighting_wb_6500K_cool/*.png",
+        "lighting_dim_and_warm": "testdata/frames/lighting_dim_and_warm/*.png",
+        "lighting_gain_high_noisy": "testdata/frames/lighting_gain_high_noisy/*.png",
+        "lighting_low_contrast": "testdata/frames/lighting_low_contrast/*.png",
+        "semisynthetic_occlusion": "testdata/frames/semisynthetic_occlusion/*.png"
+      },
+      "image_size": [1280, 720],
+      "pizza_outline_px": {
+        "points": [
+          [820, 380], [821, 390], [824, 400], [824, 410],
+          [802, 456], [792, 466], [780, 477], [770, 483],
+          [670, 507.5], [680, 508], [690, 508.5], [700, 508], [710, 507],
+          [572.4, 455.8], [582.6, 465.1], [592.9, 472.2], [602.6, 480.4], [613.4, 487.9],
+          [552.5, 372], [552, 385], [552.5, 398], [554, 410],
+          [578, 313], [588, 303], [598, 296], [608, 294],
+          [670, 275], [680, 274.5], [690, 274], [700, 274.5], [710, 275.5], [730, 278.5],
+          [765, 303], [772, 309], [781, 316], [788, 323]
+        ],
+        "sigma_px": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                     2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5],
+        "comment": "near side and left/right: crust/kraft contact line; far side (v < 330): top of the crust rim, low contrast"
+      },
+      "trays_px": {
+        "cheese": {"content_centre": [521, 301], "bbox": [473, 248, 562, 338]},
+        "salami": {"content_centre": [491, 407], "bbox": [435, 342, 543, 465]},
+        "cucumber": {"content_centre": [862, 282], "bbox": [813, 238, 907, 325]},
+        "mushrooms": {"content_centre": [895, 387], "bbox": [833, 328, 963, 452]},
+        "sigma_px": {"content_centre": 6, "bbox": 4}
+      },
+      "marks_px": {"R": [676.0, 262.0], "F": [672.2, 566.6]},
+      "pieces_on_pizza": 0
+    }
+  }
+}

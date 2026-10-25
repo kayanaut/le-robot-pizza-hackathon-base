@@ -1,0 +1,19 @@
+{
+ "q": [
+  0.4,
+  -96.35,
+  96.35,
+  -5.1,
+  -82.24,
+  6.29
+ ],
+ "joints": [
+  "shoulder_pan",
+  "shoulder_lift",
+  "elbow_flex",
+  "wrist_flex",
+  "wrist_roll",
+  "gripper"
+ ],
+ "read_at": "2026-10-25 ~02:05, torque off"
+}

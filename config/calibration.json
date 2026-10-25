@@ -1,0 +1,188 @@
+{
+  "schema": "pizza_vision.calibration/v1",
+  "status": "provisional",
+  "method": "bootstrap",
+  "created": "2026-10-25T06:10:25",
+  "frame": "table: origin at cross R, +x right as seen from the camera, +y from cross F toward R (toward the robot), +z up, millimetres",
+  "camera": {
+    "f_px": 466.41348351069195,
+    "cx_px": 639.5,
+    "cy_px": 359.5,
+    "k1": -0.036263879090722734,
+    "rvec": [
+      2.5601473906738974,
+      0.06451167788456807,
+      -0.05943577019518497
+    ],
+    "tvec_mm": [
+      50.961980775094894,
+      -126.47014051817797,
+      591.3515882909435
+    ],
+    "image_size": [
+      1280,
+      720
+    ],
+    "camera_centre_table_mm": [
+      -13.3,
+      -431.9,
+      426.1
+    ],
+    "param_names": [
+      "log_f",
+      "k1",
+      "r1",
+      "r2",
+      "r3",
+      "t1",
+      "t2",
+      "t3"
+    ],
+    "param_covariance": [
+      [
+        0.012313637802050303,
+        -0.0007617428874388734,
+        -0.004563578869244714,
+        -0.000289265735225476,
+        0.0007423761573073003,
+        -0.09228413660598357,
+        0.2465052954980064,
+        6.119727375137522
+      ],
+      [
+        -0.0007617428874388319,
+        0.00010237802561095804,
+        0.000334776697105184,
+        1.7984121114520152e-05,
+        -4.084741344430823e-05,
+        0.0055955969518097165,
+        -0.014946710456778626,
+        -0.37837480438860926
+      ],
+      [
+        -0.00456357886924494,
+        0.00033477669710521276,
+        0.0021050220826746885,
+        0.00018692760983055295,
+        4.642952646668645e-05,
+        0.029997090862747187,
+        -0.08024568691008642,
+        -2.319526664531966
+      ],
+      [
+        -0.0002892657352255639,
+        1.7984121114526573e-05,
+        0.00018692760983058003,
+        5.09032998797351e-05,
+        7.217634866120856e-05,
+        0.00482341822199115,
+        -0.0030525398615963385,
+        -0.15666508765716336
+      ],
+      [
+        0.0007423761573070102,
+        -4.084741344429347e-05,
+        4.642952646680861e-05,
+        7.217634866122143e-05,
+        0.0004076383347358136,
+        -0.010565811231935942,
+        0.0252626398958565,
+        0.31940240555245075
+      ],
+      [
+        -0.09228413660597388,
+        0.005595596951809674,
+        0.029997090862741934,
+        0.004823418221990128,
+        -0.010565811231937804,
+        3.3288786629654026,
+        -6.195703679981179,
+        -25.421704604744313
+      ],
+      [
+        0.24650529549797323,
+        -0.014946710456778098,
+        -0.0802456869100696,
+        -0.003052539861593384,
+        0.025262639895861236,
+        -6.195703679981099,
+        17.772424804416538,
+        67.01210424713364
+      ],
+      [
+        6.119727375137679,
+        -0.378374804388637,
+        -2.3195266645319106,
+        -0.1566650876571246,
+        0.31940240555260296,
+        -25.42170460475045,
+        67.01210424715333,
+        3302.544368045558
+      ]
+    ]
+  },
+  "marks": {
+    "R": {
+      "table_mm": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "px": [
+        679.62,
+        259.3
+      ],
+      "reproj_err_px": 0.0
+    },
+    "F": {
+      "table_mm": [
+        0.0,
+        -360.37,
+        0.0
+      ],
+      "px": [
+        674.37,
+        565.0
+      ],
+      "reproj_err_px": 0.0
+    }
+  },
+  "residuals": {
+    "marks_rms_px": 0.0,
+    "straightness_table_far_rms_px": 1.652,
+    "straightness_table_right_rms_px": 0.196,
+    "straightness_sheet_bottom_rms_px": 1.069,
+    "angle_table_far_table_right_deg": 89.99,
+    "angle_sheet_top_sheet_bottom_deg": 0.17,
+    "gap_sheet_top_sheet_bottom_err_mm": -4.9,
+    "pizza_outline_rms_mm": 1.398
+  },
+  "expected_error_mm": {
+    "workspace_rms": 10.6,
+    "workspace_max": 18.9,
+    "note": "1-sigma from the calibration fit only; detection noise is added per object"
+  },
+  "predictions": {
+    "distance_R_F_mm": [
+      360.4,
+      11.4
+    ],
+    "pizza_diameter_mm": [
+      281.2,
+      8.5
+    ],
+    "camera_centre_table_mm": [
+      -13.3,
+      -431.9,
+      426.1
+    ],
+    "camera_tilt_from_vertical_deg": 33.6,
+    "horizontal_fov_deg": 107.8
+  },
+  "notes": [
+    "Scale comes from approximate values: the pizza's nominal diameter (280 +/- 10 mm), sheet_top-sheet_bottom 380 +/- 15 mm; perspective from scene edges. Add tape-measured distances between crosses (see README) to make it 'measured'.",
+    "Robot base frame is not registered: robot_mm stays null until it is.",
+    "2026-10-25T05:14:01: camera bumped (crosses moved 4.5/8.1 px). Re-aimed only: rotation about the camera centre refitted to the two crosses (1.08 deg); focal length, distortion, centre and scale kept from the 01:01 fit. A fresh bootstrap fit was rejected (it moved the fixed R-F distance by 14 mm; see config/history/).",
+    "2026-10-25T06:10:25: re-aimed after a bump (tools/reaim_camera.py): rotation about the camera centre refitted to the crosses (1.15 deg)."
+  ]
+}

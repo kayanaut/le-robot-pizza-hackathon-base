@@ -1,0 +1,95 @@
+# pizza_vision station configuration. Distances in millimetres, pixels at camera.width x height.
+# Table frame: origin = tape cross "R" (in front of the robot base), +x = right as seen from the
+# camera, +y = from cross "F" toward "R" (toward the robot), +z = up. See README.md.
+
+[camera]
+# Fixed overhead camera (KD-USB). The by-id path survives replugs and USB port changes.
+device = "/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._KD-USB_Cameras_KD-USB_Cameras-video-index0"
+width = 1280
+height = 720
+fourcc = "MJPG"
+
+[scene]
+pizza_diameter_mm = 280            # setup photo IMG_5163 (phone AR tape), approximate
+pizza_diameter_sigma_mm = 10
+pizza_edge_height_mm = 10          # height of the visible crust outline above the table
+pizza_surface_height_mm = 15       # sauce surface = placement height (approximate)
+tray_content_height_mm = 25        # top of the ingredients in a tray (approximate)
+target_offset_fraction = 0.55      # top/bottom/left/right targets at 0.55 x pizza radius
+ingredients = ["salami", "mushrooms", "cucumber", "cheese"]
+workspace_x_mm = [-300, 330]       # area searched for trays and pieces
+workspace_y_mm = [-420, 40]
+# Never search here (x0, y0, x1, y1): the camera stand and its printed tape.
+exclude_mm = [[-115, -470, 115, -360]]
+# Footprint of the arm's fixed base: still an occluder, but not counted as "arm in workspace".
+robot_base_mm = [-65, -12, 65, 100]
+# Bare white table patches (x0, y0, x1, y1) used as the colour/brightness reference.
+white_reference_mm = [[290, -330, 360, -120], [150, -440, 280, -400], [-260, -440, -130, -400]]
+
+# Scene reasoner (`pizza-vision reason`, POST /reason in the live view): a vision-language model
+# on Nebius Token Factory (OpenAI-compatible API) checks the scene and suggests the next topping.
+# Coordinates always come from this package's detector, never from the model.
+# nvidia/Cosmos3-Super-Reasoner was retired from the shared API on 2026-08-31 (dedicated
+# endpoints only); set `model` to such an endpoint's id to use it instead.
+[reasoner]
+base_url = "https://api.tokenfactory.nebius.com/v1"
+model = "openbmb/MiniCPM-V-4_5"
+# Key: env NEBIUS_TOKEN_FACTORY_KEY, else the "API KEY:" line of this file (git-ignored).
+key_file = "../token-factory/VLA-model-settings/keys.txt"
+images = ["raw", "overlay"]        # what the model sees: camera frame and/or annotated view
+image_width = 960                  # frames are downscaled to this width before upload
+temperature = 0.2
+max_tokens = 1200
+timeout_s = 60
+
+[frame]
+origin_mark = "R"
+axis_mark = "F"
+
+# Tape crosses. px_hint only needs to be within ~10 px; the centre is found automatically.
+[marks.R]
+px_hint = [676.0, 262.0]           # robot-side cross, just in front of the arm's base
+[marks.F]
+px_hint = [672.2, 566.6]           # front cross, near edge of the kraft sheet
+# Extra crosses for a measured calibration (see README "Calibration"), e.g.:
+# [marks.A]
+# px_hint = [430, 600]
+
+[measurements]
+# Tape-measured distances between cross centres, mm. With R-F plus a triangle of crosses
+# the calibration becomes "measured" instead of "provisional".
+distances_mm = [
+    # ["R", "F", 362.0],
+    # ["A", "R", 0.0], ["A", "F", 0.0],
+    # ["B", "R", 0.0], ["B", "F", 0.0],
+]
+# pizza_diameter_mm = 280          # measured across the crust, average of two directions
+# pizza_diameter_sigma_mm = 3
+# Approximate edge-to-edge distances (line, line, mm, sigma) from the setup photos in
+# hardware-setup-images/ (phone AR tape, about +/-1.5 cm). They only steer the provisional
+# calibration. IMG_5165: kraft sheet 38 cm from its camera-side to its robot-side edge.
+# (IMG_5162/5164: cucumber tray 13 cm - used as a check only, its rim height is unknown.)
+line_distances_mm = [["sheet_top", "sheet_bottom", 380.0, 15.0]]
+
+# Edges used only by the provisional (bootstrap) calibration. polarity: +1 = image gets
+# brighter along the normal (-dv, du) of p0->p1, -1 = darker. skip = fractions along p0->p1.
+[bootstrap.lines.table_far]        # far table edge: floor above (dark), table below (bright)
+p0 = [240, 226]
+p1 = [930, 202]
+polarity = 1
+skip = [[0.52, 0.74]]              # robot base
+[bootstrap.lines.table_right]      # right table edge: table left (bright), floor right (dark)
+p0 = [967, 240]
+p1 = [1174, 620]
+polarity = 1
+[bootstrap.lines.sheet_bottom]     # front edge of the kraft sheet: kraft above, table below
+p0 = [460, 585]
+p1 = [935, 571.5]
+polarity = 1
+skip = [[0.2, 0.68]]               # camera stand
+[bootstrap.lines.sheet_top]        # far edge of the kraft sheet: table above, kraft below
+p0 = [566, 262]
+p1 = [804, 254]
+polarity = -1
+halfwidth = 8
+skip = [[0.24, 0.66]]              # robot base and cross R
