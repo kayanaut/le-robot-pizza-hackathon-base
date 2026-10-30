@@ -5,7 +5,7 @@ pieces in the fixed overhead camera, and publishes them as structured observatio
 controller can consume. **It never talks to the robot**: no serial port is opened, and every
 observation carries `"robot_motion_enabled": false`.
 
-![live view](docs/img/live_view.jpg)
+![live view](https://github.com/kayanaut/le-robot-pizza-hackathon-base-computer-vision/raw/5196c30b0e65b45a5b23446cf5e1e85a7ebd1cb8/docs/img/live_view.jpg)
 
 Status (2026-10-25):
 
@@ -87,7 +87,7 @@ approximate).
 ## Observation output
 
 One JSON object per frame (`/observation.json`, `--jsonl`, `snapshot --json`); full field
-reference in [docs/OBSERVATION.md](docs/OBSERVATION.md). In short:
+reference in [docs/OBSERVATION.md](https://github.com/kayanaut/le-robot-pizza-hackathon-base-computer-vision/blob/5196c30b0e65b45a5b23446cf5e1e85a7ebd1cb8/docs/OBSERVATION.md). In short:
 
 * Every expected object is always present, with `status` = `ok`, `partially_occluded`, `held`
   (not seen this frame, last good estimate, `age_s` says how old) or `missing` (positions
@@ -116,7 +116,7 @@ the photo), and the photo's 13 cm cucumber tray reads 131 mm, but the scale stil
 phone measurements: expected error ±11 mm RMS over the workspace, ±6 mm along y at the pizza.
 Relative positions (targets around the pizza centre) are much better than that.
 
-![calibration](docs/img/calibration_overlay.jpg)
+![calibration](https://github.com/kayanaut/le-robot-pizza-hackathon-base-computer-vision/raw/5196c30b0e65b45a5b23446cf5e1e85a7ebd1cb8/docs/img/calibration_overlay.jpg)
 
 ### Measurements needed
 
@@ -167,7 +167,7 @@ valid as long as the crosses stay.
 ## Accuracy
 
 Measured on 120 real camera frames and 27 semi-synthetic frames; full report with method and
-failure cases in [docs/TESTING.md](docs/TESTING.md). Errors are against references marked by
+failure cases in [docs/TESTING.md](https://github.com/kayanaut/le-robot-pizza-hackathon-base-computer-vision/blob/5196c30b0e65b45a5b23446cf5e1e85a7ebd1cb8/docs/TESTING.md). Errors are against references marked by
 hand on zoomed frames, so they measure the detector; the calibration's absolute error comes on
 top (see above).
 
@@ -205,7 +205,7 @@ Still needed before the arm uses these numbers:
    forward kinematics and fit a rigid 2D transform plus height. Until then `robot_mm` stays null.
 3. **Hands-on tests** that need someone at the table: real arm occlusion, physically shifted pizza
    and trays, room-light changes, real toppings on the pizza. Protocol and the commands to
-   score them: [docs/TESTING.md](docs/TESTING.md#hands-on-tests-still-to-run).
+   score them: [docs/TESTING.md](https://github.com/kayanaut/le-robot-pizza-hackathon-base-computer-vision/blob/5196c30b0e65b45a5b23446cf5e1e85a7ebd1cb8/docs/TESTING.md#hands-on-tests-still-to-run).
 4. **Heights**: sauce height (placement z) and the crust silhouette, which may bias the centre
    by up to about 5 mm along y; resolve with the measured calibration (TESTING.md, "known biases").
 
@@ -233,7 +233,6 @@ pizza_vision/        package
 config/              station.toml, calibration.json (+ frame/overlay), camera_controls.json
 testdata/            frames by scenario, references.json, results/
 tools/               lighting sweep, semi-synthetic occlusion and topping generators
-docs/                OBSERVATION.md (JSON reference), TESTING.md (test report)
 ```
 
 ## Approach, briefly
