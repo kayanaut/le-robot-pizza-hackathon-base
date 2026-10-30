@@ -1,0 +1,39 @@
+{
+ "created": "2026-10-25T10:13:13",
+ "note": "The pizza was taken off the table after episode 20261025-061736_salami_pick; per the operator, picks place on its last position as if it were still there (targets from that episode's observation, table mm).",
+ "source_episode": "20261025-061736_salami_pick",
+ "pizza_status_then": "ok",
+ "centre_table_mm": [
+  27.0,
+  -177.5,
+  15.0
+ ],
+ "diameter_mm": 277.1,
+ "targets_table_mm": {
+  "centre": [
+   27.0,
+   -177.5,
+   15.0
+  ],
+  "top": [
+   27.0,
+   -101.3,
+   15.0
+  ],
+  "bottom": [
+   27.0,
+   -253.7,
+   15.0
+  ],
+  "left": [
+   -49.2,
+   -177.5,
+   15.0
+  ],
+  "right": [
+   103.2,
+   -177.5,
+   15.0
+  ]
+ }
+}

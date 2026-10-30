@@ -148,27 +148,14 @@ class VLM:
         return {"pass": not problems, "problems": problems, "answers": answers}
 
     def release(self, held: np.ndarray, after: np.ndarray, ingredient: str = "cheese") -> dict:
-        """Wrist frames at the drop pose, gripper closed, before and after opening + shaking.
-
-        held = the fingertip area changed (either way: an item that left gets darker, one that
-        only shifted shows both) or MiniCPM saw it before release (one call, on that frame).
-        Held cheese pairs measured 1.4-4.9% change (runs 052802, 055119); no empty pair at this
-        pose yet, so the 1% threshold is not checked against the noise floor: the fractions
-        are kept for that.
-        """
-        a, b = finger_crop(held), finger_crop(after)
-        ga = cv2.GaussianBlur(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(int)
-        gb = cv2.GaussianBlur(cv2.cvtColor(b, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(int)
-        d = gb - ga
-        darker, brighter, change = (float(np.mean(d < -40)), float(np.mean(d > 40)),
-                                    float(np.mean(np.abs(d) > 40)))
-        r = self._ask("fingers_before_release", [a],
+        """release_change() plus MiniCPM's opinion on the before-release frame (one call)."""
+        out = release_change(held, after)
+        r = self._ask("fingers_before_release", [finger_crop(held)],
                       FINGERS_PROMPT.format(what=WHAT.get(ingredient, ingredient)))
         said = (r.get("answer") or {}).get("held") if r["ok"] else None
-        return {"held": change >= HOLD_FRACTION or said is True, "change_fraction": round(change, 4),
-                "darker_fraction": round(darker, 4), "brighter_fraction": round(brighter, 4),
-                "pixels_say": change >= HOLD_FRACTION, "model_held": said,
-                "amount": (r.get("answer") or {}).get("amount"), "calls": [r["n"]]}
+        out.update(held=out["held"] or said is True, model_held=said,
+                   amount=(r.get("answer") or {}).get("amount"), calls=[r["n"]])
+        return out
 
     def spot(self, name: str, patch: np.ndarray) -> bool | None:
         big = cv2.resize(patch, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
@@ -197,16 +184,49 @@ def target_patch(img: np.ndarray, px, half=(70, 55)) -> np.ndarray:
     return img[max(0, v - half[1]):v + half[1], max(0, u - half[0]):u + half[0]].copy()
 
 
-def new_cheese_mm2(before: np.ndarray, after: np.ndarray, mm_per_px) -> float:
-    """Area at the target that turned bright and white (shredded cheese on red sauce) between
-    two overhead patches of the same pixels (camera frames at native resolution: no
-    morphological opening, a shred is only 1-2 px wide). Bench: empty run 0 mm2, still frames
-    0, one shred ~160, a small clump ~210 (runs 20261025-052033, -051831, -052309)."""
+def tray_mask(observations, shape, px, half=(70, 55), grow_px: int = 15) -> np.ndarray:
+    """Tray areas (in any of the observations, e.g. before and after) inside the target patch:
+    a pushed tray reaching into the patch is not a placed topping (run 111317)."""
+    m = np.zeros(shape[:2], np.uint8)
+    for o in observations:
+        for t in o.get("trays", []):
+            if t.get("polygon_px"):
+                cv2.fillPoly(m, [np.asarray(t["polygon_px"], np.int32)], 1)
+    m = cv2.dilate(m, np.ones((2 * grow_px + 1, 2 * grow_px + 1), np.uint8))
+    return target_patch(m, px, half).astype(bool)
+
+
+def white_mask(before: np.ndarray, after: np.ndarray, exclude=None) -> np.ndarray:
+    """Pixels that turned bright and white (shredded cheese on red sauce) between two overhead
+    patches of the same pixels (native resolution: no morphological opening, a shred is only
+    1-2 px wide)."""
     gb = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (3, 3), 0).astype(int)
     ga = cv2.GaussianBlur(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), (3, 3), 0).astype(int)
     hsv = cv2.cvtColor(after, cv2.COLOR_BGR2HSV)
     m = ((ga - gb) > 35) & (hsv[..., 1] < 90) & (hsv[..., 2] > 150)
+    return m & ~exclude if exclude is not None else m
+
+
+def new_cheese_mm2(before: np.ndarray, after: np.ndarray, mm_per_px, exclude=None) -> float:
+    """Area of white_mask(). Bench: empty run 0 mm2, still frames 0, one shred ~160, a small
+    clump ~210 (runs 20261025-052033, -051831, -052309)."""
+    m = white_mask(before, after, exclude)
     return round(float(m.sum()) * float(mm_per_px[0]) * float(mm_per_px[1]), 1)
+
+
+def release_change(held: np.ndarray, after: np.ndarray) -> dict:
+    """Wrist frames at the drop pose, gripper closed, before and after opening + shaking:
+    held = the fingertip area changed (either way: an item that left gets darker, one that
+    only shifted shows both). Needs no model, so it also runs with MiniCPM off.
+    Held: cheese 1.4-4.9%, salami 5-34%; empty fingers 0.0% (run 061348)."""
+    a, b = finger_crop(held), finger_crop(after)
+    ga = cv2.GaussianBlur(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(int)
+    gb = cv2.GaussianBlur(cv2.cvtColor(b, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(int)
+    d = gb - ga
+    change = float(np.mean(np.abs(d) > 40))
+    return {"held": change >= HOLD_FRACTION, "change_fraction": round(change, 4),
+            "darker_fraction": round(float(np.mean(d < -40)), 4),
+            "brighter_fraction": round(float(np.mean(d > 40)), 4), "pixels_say": change >= HOLD_FRACTION}
 
 
 def wrist_similarity(a: np.ndarray, b: np.ndarray) -> float:
@@ -219,13 +239,20 @@ def wrist_similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float((x * y).sum() / np.sqrt((x * x).sum() * (y * y).sum()))
 
 
-def changed_mm2(before: np.ndarray, after: np.ndarray, mm_per_px) -> float:
-    """Area at the target whose colour clearly changed (Lab distance > 25) between two overhead
-    patches of the same pixels: a salami slice is darker and redder than the sauce."""
+def change_mask(before: np.ndarray, after: np.ndarray, exclude=None) -> np.ndarray:
+    """Pixels whose colour clearly changed (Lab distance > 25) between two overhead patches of
+    the same pixels: a salami slice is darker and redder than the sauce."""
     la = cv2.cvtColor(cv2.GaussianBlur(before, (3, 3), 0), cv2.COLOR_BGR2LAB).astype(float)
     lb = cv2.cvtColor(cv2.GaussianBlur(after, (3, 3), 0), cv2.COLOR_BGR2LAB).astype(float)
     m = np.linalg.norm(lb - la, axis=2) > 25
-    m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))   # a slice is large
+    if exclude is not None:
+        m &= ~exclude
+    return cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
+
+
+def changed_mm2(before: np.ndarray, after: np.ndarray, mm_per_px, exclude=None) -> float:
+    """Area of change_mask() (a slice is large: small specks are opened away)."""
+    m = change_mask(before, after, exclude)
     return round(float(m.sum()) * float(mm_per_px[0]) * float(mm_per_px[1]), 1)
 
 
@@ -236,6 +263,47 @@ def _camera():
 
 def table_to_px(p_table_mm) -> np.ndarray:
     return _camera().project(np.array([p_table_mm], float))[0]
+
+
+def px_to_table(px, z: float = 0.0) -> np.ndarray:
+    return _camera().backproject(np.asarray(px, float).reshape(-1, 2), z)[:, :2]
+
+
+def plain_surface(img: np.ndarray, obs: dict, p_table_mm, patch_mm: float = 12.0, clear_mm: float = 25.0,
+                  avoid_pizza: bool = True, tray_clear_mm: float = 60.0, max_spread: float = 25.0) -> tuple[bool, str]:
+    """Is this table point a free, plain spot for the touch-down probe? At least tray_clear_mm
+    from every tray outline (the outline covers the contents; the flared paper walls reach
+    20-40 mm further and look like the kraft: probes 30 mm out touched rims at 22-34 mm), and
+    clear_mm from detected pieces and (unless avoid_pizza is off) the pizza, and a plain patch
+    in the overhead image (no stray slice, shred or edge)."""
+    cam = _camera()
+    u, v = cam.project(np.array([[p_table_mm[0], p_table_mm[1], 0.0]]))[0]
+    if not (40 <= u < img.shape[1] - 40 and 40 <= v < img.shape[0] - 40):
+        return False, "outside the image"
+    mmpp = cam.mm_per_px(np.array([[u, v]]), 0.0)[0]
+    clear_px = clear_mm / float(mmpp.mean())
+    tray_px = tray_clear_mm / float(mmpp.mean())
+    for t in obs["trays"]:
+        if t.get("polygon_px"):
+            d = cv2.pointPolygonTest(np.asarray(t["polygon_px"], np.float32), (float(u), float(v)), True)
+            if d > -tray_px:
+                return False, f"within {tray_clear_mm:.0f} mm of the {t['ingredient']} tray"
+    for pc in obs.get("pieces", []):
+        dist_mm = float(np.linalg.norm(np.asarray(pc["centre"]["px"]) - [u, v]) * mmpp.mean())
+        if dist_mm < clear_mm + (pc.get("diameter_mm") or 30.0) / 2:
+            return False, f"near a {pc['ingredient']} piece"
+    pz = obs["pizza"]
+    if avoid_pizza and pz["status"] in ("ok", "held") and pz.get("outline_px"):
+        d = cv2.pointPolygonTest(np.asarray(pz["outline_px"], np.float32), (float(u), float(v)), True)
+        if d > -clear_px:
+            return False, "on or near the pizza"
+    hx, hy = int(patch_mm / mmpp[0]), int(patch_mm / mmpp[1])
+    patch = img[int(v) - hy:int(v) + hy + 1, int(u) - hx:int(u) + hx + 1]
+    lab = cv2.cvtColor(cv2.GaussianBlur(patch, (3, 3), 0), cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(float)
+    spread = float(np.percentile(np.linalg.norm(lab - np.median(lab, axis=0), axis=1), 95))
+    if spread > max_spread:
+        return False, f"not a plain surface (colour spread {spread:.0f})"
+    return True, f"plain (colour spread {spread:.0f})"
 
 
 def mm_per_px_at(px, z: float = 15.0) -> np.ndarray:
@@ -250,6 +318,6 @@ def latest_wrist(trial_dir: Path, after_t: float, timeout: float = 2.0) -> np.nd
         if lines:
             last = json.loads(lines[-1])
             if last["t"] >= after_t:
-                return cv2.imread(str(trial_dir / "wrist" / last["file"]))
+                return cv2.imread(str(trial_dir / "wrist" / last["file"]))     # None if unreadable
         time.sleep(0.1)
     return None

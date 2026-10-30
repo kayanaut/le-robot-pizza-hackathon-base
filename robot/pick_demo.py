@@ -25,6 +25,7 @@ including failures and aborted runs, with the MiniCPM calls (vlm_checks.py) in v
 """
 
 import argparse
+import fcntl
 import json
 import signal
 import sys
@@ -40,21 +41,23 @@ sys.path.insert(0, str(HERE))
 from so101_kinematics import ARM_JOINTS, SO101  # noqa: E402
 from trial_recorder import TrialRecorder  # noqa: E402
 from vlm_checks import (changed_mm2, latest_wrist, mm_per_px_at, new_cheese_mm2, overhead,  # noqa: E402
+                        plain_surface, px_to_table, release_change, tray_mask,
                         table_to_px, target_patch, wrist_similarity)
 
 VISION = "http://127.0.0.1:8765"
 PORT = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5A7A057301-if00"
 STOP = HERE / "STOP"
 HZ = 30.0
-JOINT_SPEED = 25.0          # deg/s, large moves
-LINE_SPEED = 12.0           # mm/s, straight fingertip lines near the table
+JOINT_SPEED = 35.0          # deg/s, large moves (25 until 10:28; 45 made the elbow lag 16 deg: trip)
+LINE_SPEED = 25.0           # mm/s, straight fingertip lines near the table
 PROBE_SPEED = 8.0           # mm/s, touch-down probe
-TRACK_LIMIT = 15.0          # deg, any joint lagging this much trips the safety
+TRACK_LIMIT = 18.0          # deg, any joint lagging this much trips the safety (15 at 25 deg/s)
 CONTACT_GAP = 1.2           # mm the real fingertip lags its command beyond free motion = contact
 GRIP_CLOSED = 2.0
 LIMIT_MARGIN = -0.5         # deg: URDF limits (+rounding); the calibrated servo ranges are wider
 LINK_CLEARANCE = 25.0       # mm above the table for every joint origin except the fingertip
 Z_PROBE_START = 60.0
+PROBE_PLAUSIBLE = (-12.0, 6.0)   # mm: every good probe found the table at -6.0..-2.9 (25 Oct)
 Z_TRANSIT = 60.0            # mm: lowest fingertip height for moves between tray and pizza
 GRASP_ATTEMPTS = 2
 LIFT_CHECK_MM = 20.0        # lift this much, then check the wrist view: did the container come along?
@@ -76,7 +79,8 @@ PROFILES = {
                "patch_half_px": (70, 55)},
     "salami": {"task": "Pick a salami slice from the salami tray and place it on the pizza.",
                "grip_open": 30.0,          # narrow: 45 spanned to the tray wall
-               "z_hover": 50.0, "z_grasp": 1.0, "retry_deeper": 3.0,   # press onto the slices, pinch
+               "z_hover": 50.0, "z_grasp": 1.0, "retry_deeper": 0.0,   # press onto the slices, pinch
+               "retry_at_centre": True,    # 3 mm deeper pushed the tray 26 mm (run 061348)
                "z_drop": 35.0,             # low: the slice should land flat
                # the tray centre is 326 mm from the pan axis (25-30 deg tilt); 30 mm toward the
                # robot needs 6-18 deg; checked to stay inside the tray outline
@@ -85,6 +89,24 @@ PROFILES = {
                "pick_offset": (0.0, 12.0), "drop": "left",
                "label": "change", "success_mm2": 600.0, "trace_mm2": 150.0,   # a slice ~1500 mm2
                "patch_half_px": (95, 80)},
+    "mushrooms": {"task": "Pick a mushroom slice from the mushroom tray and place it on the pizza.",
+                  "grip_open": 30.0, "z_hover": 50.0,
+                  "z_grasp": 2.0,           # slices ~5 mm thick, piled: pinch near the bottom
+                  "retry_deeper": 0.0, "retry_at_centre": True,
+                  "z_drop": 40.0,           # low, so the slice does not bounce off
+                  "pick_offset": (0.0, 0.0), "toward_robot_mm": 12.0,   # tray ~330 mm from the pan axis
+                  "drop": "right",          # nearest target to the mushroom tray
+                  # a slice ~800 mm2, of which ~500 differs clearly from kraft/sauce (median dE 36)
+                  "label": "change", "success_mm2": 250.0, "trace_mm2": 60.0,
+                  "patch_half_px": (95, 80)},
+    "cucumber": {"task": "Pick a cucumber slice from the cucumber tray and place it on the pizza.",
+                 "grip_open": 35.0,        # 50 reached the tray wall and lifted the tray (run 104309)
+                 "z_hover": 60.0, "z_grasp": 5.0,   # 3 mm pinched the tray bottom (lifted it twice), 8 mm closed above the slices
+                 "retry_deeper": 0.0, "retry_at_centre": True,
+                 "z_drop": 40.0, "pick_offset": (0.0, 0.0),
+                 "drop": "right",          # the tray is ~213 mm from the pan axis: no tilt needed
+                 "label": "change", "success_mm2": 300.0, "trace_mm2": 60.0,   # a slice ~700-900 mm2
+                 "patch_half_px": (95, 80)},
 }
 
 
@@ -145,6 +167,142 @@ def vision_median(ingredient: str, n=4):
             "tray_centre_mm": np.median(ctr, axis=0).round(1).tolist() if ctr else None, "n": len(on)}
 
 
+def median_pick_point(ingredient: str, n: int = 5) -> np.ndarray:
+    """Median of the tray's pick point over n frames. Refuses an unsteady detection: one
+    frame's point jitters ~18 mm, and after the trays were moved a strip of pale masking tape
+    on the table was labelled "cucumber" in some frames (10:19)."""
+    pts, last, seen = [], None, 0
+    for _ in range(n * 8):
+        if seen >= n:
+            break
+        o = vision()
+        if o["frame_id"] != last:
+            last, seen = o["frame_id"], seen + 1
+            t = next(x for x in o["trays"] if x["ingredient"] == ingredient)
+            if t["status"] in ("ok", "partially_occluded") and t["pick_point"]:
+                pts.append(t["pick_point"]["table_mm"][:2])
+        time.sleep(0.1)
+    if len(pts) < 3:
+        raise Trip(f"{ingredient} tray seen in only {len(pts)} of {seen} frames (use --pick-at to give it)")
+    pts = np.array(pts, float)
+    med = np.median(pts, axis=0)
+    spread = float(np.max(np.linalg.norm(pts - med, axis=1)))
+    if spread > 25.0:
+        raise Trip(f"{ingredient} tray detection jumps {spread:.0f} mm between frames (mislabel?): "
+                   "use --pick-at to give it")
+    return med
+
+
+def go_rest():
+    """Arm back to rest from wherever it holds or lies, then torque off (no episode)."""
+    lock = open(HERE / ".arm.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    pl = Planner(Frames(json.loads((HERE / "registration.json").read_text())))
+    arm = Arm(False, pl, None)
+    q0 = arm.connect()
+    rest = np.array(json.loads((HERE / "rest_q.json").read_text())["q"])
+    print(f"holding {q0.round(1).tolist()}", flush=True)
+    try:
+        if np.max(np.abs(q0[:4] - rest[:4])) > 3.0:
+            for w in recovery_path(pl, q0, rest):
+                arm.move_joints(w, speed=20.0)
+            arm.move_joints(rest[:5], grip=rest[5], speed=20.0)
+            arm.settle(0.5)
+        arm.disconnect()
+        print("at rest, torque off", flush=True)
+    except Trip as e:
+        print(f"could not reach rest ({e}); holding - support the arm, then cut power", flush=True)
+
+
+def recovery_path(pl, q_now, rest) -> list:
+    """From a pose away from rest (e.g. the arm left lying on the table, 25 Oct 10:28) back to
+    rest: shoulder_lift to its rest angle first, then a joint move. Simulated before it runs:
+    the fingertip may not dip below where it starts and every link stays 25 mm up."""
+    way = [np.asarray(q_now[:5], float), np.r_[q_now[0], rest[1], q_now[2:5]], np.asarray(rest[:5], float)]
+    z_start = pl.tip_table(way[0])[2]
+    for a, b in zip(way, way[1:]):
+        for s in np.linspace(0, 1, 40):
+            q = (1 - s) * a + s * b
+            _, origins = pl.k.fk(q)
+            zs = [pl.f.to_table(o)[2] for o in origins]
+            if zs[-1] < min(z_start, 5.0) - 1.5 or min(zs[2:-1]) < LINK_CLEARANCE:
+                raise Trip(f"arm is away from rest and the fold-back path is not clear "
+                           f"(fingertip {zs[-1]:.0f} mm, lowest link {min(zs[2:-1]):.0f} mm): fold it by hand")
+    return way[1:]
+
+
+def choose_probe(pl, frames, tray: dict, tray_pick, virtual_pizza: bool, exclude=()):
+    """A free, plain table spot right next to the ingredient's tray for the touch-down probe:
+    the table height is then measured where the grasp happens (operator's request, 25 Oct).
+    Candidates ring the tray, toward the robot first; each must be clear of trays, pieces and
+    the pizza, look plain in the overhead frame, and be reachable pointing down."""
+    o, img = overhead()
+    if tray.get("polygon_px"):
+        poly = px_to_table(tray["polygon_px"])
+        c = poly.mean(axis=0)
+        r = float(np.max(np.linalg.norm(poly - c, axis=1)))
+    else:                                         # operator-given tray (--pick-at): assume 60 mm radius
+        c, r = np.asarray(tray_pick, float), 60.0
+    pan_xy = frames.to_table([0.0388, 0.0, 0.0])[:2]
+    d0 = (pan_xy - c) / np.linalg.norm(pan_xy - c)
+    # nearest to the tray and toward the robot first; slices spilled over the tray edge and the
+    # far side out of pointing-down reach rule out many spots (mushroom tray, 10:26)
+    cands = sorted(((gap + 0.4 * abs(ang), ang, gap) for ang in range(-180, 180, 25)
+                    for gap in (30.0, 50.0, 75.0, 100.0)))
+    rejected = []
+    for _, ang, gap in cands:
+        a = np.radians(ang)
+        d = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]) @ d0
+        cand = c + d * (r + gap)
+        ok, why = plain_surface(img, o, cand, avoid_pizza=not virtual_pizza)
+        if ok and any(np.linalg.norm(cand - np.asarray(x)) < 40.0 for x in exclude):
+            ok, why = False, "next to a spot where the probe hit something"
+        if ok:                                    # one solve each, pan pointed at the spot
+            hi, lo = pl.f.to_robot([*cand, Z_PROBE_START]), pl.f.to_robot([*cand, -10.0])
+            pan = -np.degrees(np.arctan2(hi[1], hi[0] - 0.0388))
+            q_hi, pe, ae = pl.k.ik(hi, [pan, -10, 30, 70, -82.0])
+            q_lo, pe2, ae2 = pl.k.ik(lo, q_hi)
+            try:
+                pl.check_pose(q_hi, 40.0, "probe start")
+                pl.check_pose(q_lo, -20.0, "probe end")
+                reach = max(pe, pe2) < 0.002 and max(ae, ae2) < 15
+            except Trip as e:
+                reach, why = False, str(e)
+            if reach:
+                return cand, {"spot": cand.round(1).tolist(), "why": f"{why}, {ang:+d} deg / {gap:.0f} mm "
+                              f"from the tray edge", "tried": len(rejected) + 1, "rejected": rejected[:12]}
+            if "Trip" not in why:
+                why = f"reach: tilt {max(ae, ae2):.0f} deg"
+        rejected.append({"spot": cand.round(1).tolist(), "why": why})
+    # nothing free right by the tray (trays wedged between the pizza and other trays): the free,
+    # plain, reachable spot nearest to it anywhere on the table (the table height varied only
+    # -6..-3 mm across the table on 25 Oct)
+    grid = sorted(((float(np.linalg.norm(np.array([x, y]) - c)), x, y)
+                   for x in range(-250, 251, 25) for y in range(-150, 76, 25)))
+    for dist, x, y in grid:
+        cand = np.array([float(x), float(y)])
+        if any(np.linalg.norm(cand - np.asarray(e)) < 40.0 for e in exclude):
+            continue
+        # stricter here: away from the tray there are cables and tape (a 5 mm cable would still
+        # read as a plausible table); bare kraft reads 6-13
+        ok, why = plain_surface(img, o, cand, avoid_pizza=not virtual_pizza, max_spread=15.0)
+        if not ok:
+            continue
+        hi, lo = pl.f.to_robot([*cand, Z_PROBE_START]), pl.f.to_robot([*cand, -10.0])
+        pan = -np.degrees(np.arctan2(hi[1], hi[0] - 0.0388))
+        q_hi, pe, ae = pl.k.ik(hi, [pan, -10, 30, 70, -82.0])
+        q_lo, pe2, ae2 = pl.k.ik(lo, q_hi)
+        try:
+            pl.check_pose(q_hi, 40.0, "probe start")
+            pl.check_pose(q_lo, -20.0, "probe end")
+        except Trip:
+            continue
+        if max(pe, pe2) < 0.002 and max(ae, ae2) < 15:
+            return cand, {"spot": cand.round(1).tolist(), "why": f"{why}; nothing free by the tray, nearest free "
+                          f"spot {dist:.0f} mm from its centre", "rejected": rejected[:12]}
+    raise Trip("no free, reachable spot for the probe anywhere on the table")
+
+
 # ------------------------------------------------------------------ planning
 
 
@@ -162,7 +320,11 @@ class Planner:
         """Fingertip at a table point, gripper pointing down (tilted if out of reach)."""
         target = self.f.to_robot(p_table_mm)
         best = None
-        seeds = [q_seed, [q_seed[0], -10, 30, 70, q_seed[4]], [q_seed[0], 20, -10, 80, q_seed[4]]]
+        # seeds also pointing the pan at the target: from the probe pose (pan +64) the solver got
+        # stuck at joint limits for the cucumber tray (pan -76)
+        pan = -np.degrees(np.arctan2(target[1], target[0] - 0.0388))
+        seeds = [q_seed, [q_seed[0], -10, 30, 70, q_seed[4]], [q_seed[0], 20, -10, 80, q_seed[4]],
+                 [pan, -10, 30, 70, q_seed[4]], [pan, 20, -10, 80, q_seed[4]]]
         for s in seeds:
             for w in (0.05, 0.02, 0.005):     # allow more tilt only when needed
                 q, pe, ae = self.k.ik(target, s, w_approach=w)
@@ -394,13 +556,30 @@ def line(pl: Planner, arm: Arm, p_from, p_to, speed=LINE_SPEED, tip_floor=10.0, 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--mode", choices=["pick", "hover-check"], default="pick")
+    ap.add_argument("--mode", choices=["pick", "hover-check", "rest"], default="pick",
+                    help="rest: only bring the arm back to rest (checked fold-back) and switch torque off")
     ap.add_argument("--ingredient", choices=sorted(PROFILES), default="cheese")
     ap.add_argument("--drop", default=None, help="placement target name (default: per ingredient)")
-    ap.add_argument("--probe", default="-100,-15", help="bare kraft spot (table mm) for the touch")
+    ap.add_argument("--probe", default="auto", help="table x,y mm for the touch-down probe, or 'auto': a "
+                                                     "free plain spot next to the ingredient's tray")
     ap.add_argument("--note", default="", help="free text stored with the episode")
     ap.add_argument("--no-vlm", action="store_true", help="skip the MiniCPM checks")
+    ap.add_argument("--pick-at", default=None, help="x,y table mm: pick here instead of the camera's "
+                                                     "tray pick point (a tray the detector misses)")
+    ap.add_argument("--virtual-pizza", action="store_true",
+                    help="place on the pizza's last known position (robot/virtual_pizza.json), e.g. with "
+                         "the pizza off the table; the detector's pizza is ignored")
     a = ap.parse_args()
+    # one run at a time: on 25 Oct 10:28 a second batch started while a run was returning to
+    # rest; their serial traffic collided, torque went off and the arm dropped onto the table
+    if a.mode == "rest":
+        go_rest()
+        return
+    lock = open(HERE / ".arm.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("another pick_demo run holds the arm (robot/.arm.lock): not starting")
     P = PROFILES[a.ingredient]
     a.drop = a.drop or P["drop"]
     ing = a.ingredient
@@ -431,7 +610,7 @@ def main():
             vlm = VLM(rec.dir if rec is not None else None)
         except Exception as e:                     # no key / no network: the demo runs without
             print(f"MiniCPM checks off: {e}", flush=True)
-    outcome, reason, extra = "failure", None, {"note": a.note, "registration": reg}
+    outcome, reason, extra = "failure", None, {"note": a.note, "registration": reg, "vlm_enabled": vlm is not None}
     stop_requested = {"hit": False}
 
     def on_signal(*_):
@@ -448,20 +627,44 @@ def main():
         if obs["lighting"]["status"] != "ok" or obs["calibration"].get("camera_moved"):
             raise Trip(f"camera not ready: {obs['lighting']['status']}, moved={obs['calibration'].get('camera_moved')}")
         tray = next(t for t in obs["trays"] if t["ingredient"] == ing)
-        if tray["status"] not in ("ok", "partially_occluded") or tray["pick_point"] is None:
+        if a.pick_at is None and (tray["status"] not in ("ok", "partially_occluded") or tray["pick_point"] is None):
             raise Trip(f"{ing} tray not seen: {tray['status']} {tray.get('reason')}")
-        target = next(t for t in obs["targets"] if t["name"] == a.drop)
+        if a.virtual_pizza:
+            vp = json.loads((HERE / "virtual_pizza.json").read_text())
+            if a.drop not in vp["targets_table_mm"]:
+                raise Trip(f"virtual pizza has no target {a.drop}")
+            t_mm = vp["targets_table_mm"][a.drop]
+            target = {"name": a.drop, "valid": True, "table_mm": t_mm, "px": table_to_px(t_mm).round(1).tolist(),
+                      "virtual": True}
+            extra["virtual_pizza"] = vp
+        else:
+            target = next(t for t in obs["targets"] if t["name"] == a.drop)
         if not target["valid"]:
             raise Trip(f"target {a.drop} not available: {target['reason']}")
-        cheese = np.array(tray["pick_point"]["table_mm"][:2]) + P["pick_offset"]
-        if any(P["pick_offset"]):                 # a shifted pick point must stay inside the tray
+        if a.pick_at is not None:                 # operator-given: the detector misses this tray
+            tray_pick = np.array([float(v) for v in a.pick_at.split(",")])
+            extra["pick_source"] = "operator (--pick-at)"
+        else:
+            tray_pick = median_pick_point(ing)
+            extra["pick_source"] = "camera (median of 5 frames)"
+        offset = np.asarray(P["pick_offset"], float)
+        if P.get("toward_robot_mm"):              # toward the pan axis: less tilt at the reach limit
+            pan_xy = frames.to_table([0.0388, 0.0, 0.0])[:2]
+            offset = offset + P["toward_robot_mm"] * (pan_xy - tray_pick) / np.linalg.norm(pan_xy - tray_pick)
+        cheese = tray_pick + offset
+        if np.any(offset) and tray.get("polygon_px") and a.pick_at is None:   # must stay inside the tray
             inside = cv2.pointPolygonTest(np.asarray(tray["polygon_px"], np.float32),
                                           tuple(float(v) for v in table_to_px([*cheese, 0.0])), True)
             if inside < 8:
                 say(f"shifted pick point is {inside:.0f} px from the tray edge: using the camera's pick point")
                 cheese = np.array(tray["pick_point"]["table_mm"][:2])
         drop = np.array(target["table_mm"][:2])
-        probe = np.array([float(v) for v in a.probe.split(",")])
+        if a.probe == "auto":                     # measure the table height where the grasp happens
+            probe, probe_log = choose_probe(pl, frames, tray, tray_pick, a.virtual_pizza)
+            extra["probe_choice"] = probe_log
+            say(f"probe spot {probe.round(0)} mm: {probe_log['why']}")
+        else:
+            probe = np.array([float(v) for v in a.probe.split(",")])
         before = vision_median(ing) if not a.dry_run else {}
         extra.update({"ingredient": ing,
                       "targets_table_mm": {"pick": cheese.tolist(), "drop": drop.tolist(), "probe": probe.tolist(),
@@ -487,7 +690,15 @@ def main():
             arm.q_cmd, arm.grip_cmd = rest[:5].copy(), float(rest[5])
         else:
             q0 = arm.connect()
-            say(f"connected, torque on, holding rest {q0.round(1).tolist()}")
+            say(f"connected, torque on, holding {q0.round(1).tolist()}")
+            rest_std = np.array(json.loads((HERE / "rest_q.json").read_text())["q"])
+            if np.max(np.abs(q0[:4] - rest_std[:4])) > 10.0:
+                way = recovery_path(pl, q0, rest_std)
+                phase("0_recover_to_rest")
+                for w in way:
+                    arm.move_joints(w, speed=20.0)
+                arm.settle(0.5)
+                say(f"recovered to rest from {q0.round(1).tolist()}")
         q_rest, g_rest = arm.q_cmd.copy(), arm.grip_cmd
         roll = q_rest[4]
 
@@ -516,7 +727,7 @@ def main():
         phase("1_unfold")
         arm.move_joints(q_up)
         arm.move_joints(q_probe_hi, grip=GRIP_CLOSED)
-        arm.settle(1.5)
+        arm.settle(1.5)       # the probe needs a settled arm: 0.6 s gave false contacts 22-33 mm up
 
         if a.mode == "hover-check":
             for name, q in [("probe_hover", q_probe_hi), ("tray_hover", q_cheese_hi), ("drop_hover", q_drop)]:
@@ -526,25 +737,45 @@ def main():
             outcome, reason = "ok", "visited all hover points"
         else:
             phase("2_probe")
-            contact, p = line(pl, arm, [*probe, Z_PROBE_START], [*probe, -15.0], speed=PROBE_SPEED,
-                              tip_floor=-20.0, contact_watch=True)
-            if not arm.dry and not contact:
-                raise Trip("no contact 15 mm below the expected table: registration is off")
-            z_contact = float(p[2]) if not arm.dry else 0.0
-            say(f"contact with the modelled fingertip at {z_contact:.1f} mm (table = 0)", z_contact=z_contact)
-            extra["z_contact_mm"] = z_contact
-            if abs(z_contact) > 40:
-                raise Trip(f"table found {z_contact:.0f} mm from where the model expects it")
+            probes = []
+            for probe_try in (1, 2):
+                contact, p = line(pl, arm, [*probe, Z_PROBE_START], [*probe, -15.0], speed=PROBE_SPEED,
+                                  tip_floor=-20.0, contact_watch=True)
+                if not arm.dry and not contact:
+                    raise Trip("no contact 15 mm below the expected table: registration is off")
+                z_contact = float(p[2]) if not arm.dry else 0.0
+                probes.append(round(z_contact, 1))
+                say(f"contact with the modelled fingertip at {z_contact:.1f} mm (table = 0)", z_contact=z_contact)
+                if arm.dry or PROBE_PLAUSIBLE[0] <= z_contact <= PROBE_PLAUSIBLE[1]:
+                    break
+                # not the table: most likely a tray's paper rim (26 mm twice at one spot, 110623).
+                # Back up and probe a fresh spot away from it.
+                say(f"probe {probe_try}: {z_contact:.1f} mm is not plausible for this table "
+                    f"({PROBE_PLAUSIBLE[0]:.0f}..{PROBE_PLAUSIBLE[1]:.0f}): something is there, trying another spot")
+                line(pl, arm, pl.tip_table(arm.q_cmd), [*probe, Z_PROBE_START], tip_floor=-20.0)
+                if probe_try == 2:
+                    continue
+                probe, probe_log = choose_probe(pl, frames, tray, tray_pick, a.virtual_pizza, exclude=[probe])
+                extra["probe_choice_2"] = probe_log
+                q_p2, _, _ = pl.ik([*probe, Z_PROBE_START], arm.q_cmd)
+                pl.check_path(arm.q_cmd, q_p2, 40.0, "-> second probe spot")
+                arm.move_joints(q_p2)
+                arm.settle(1.5)
+            else:
+                raise Trip(f"probe twice implausible ({probes} mm): not measuring the table")
+            extra["z_contact_mm"], extra["probe_attempts_mm"] = z_contact, probes
             frames.z0 += z_contact                   # table z = real fingertip height from here on
             line(pl, arm, [*probe, 0.0], [*probe, Z_PROBE_START], tip_floor=-5.0)
 
             transfers = []
             for attempt in range(1, GRASP_ATTEMPTS + 1):
                 phase("3_hover_tray", attempt=attempt)
+                if attempt > 1 and P.get("retry_at_centre"):
+                    cheese = tray_pick                # another spot, same depth (not deeper)
                 q_cheese_hi, _, _ = pl.ik([*cheese, P["z_hover"]], arm.q_cmd)
                 pl.check_path(arm.q_cmd, q_cheese_hi, 40.0, "-> tray hover")
                 arm.move_joints(q_cheese_hi, grip=P["grip_open"])
-                arm.settle(1.5)
+                arm.settle(0.6)
 
                 phase("4_pick", attempt=attempt)
                 z_grasp = P["z_grasp"] - P["retry_deeper"] * (attempt - 1)
@@ -557,7 +788,7 @@ def main():
                 say(f"at grasp depth: target {z_grasp:.0f} mm, real fingertip {z_real:.1f} mm above the table",
                     z_grasp_target=z_grasp, z_tip_real=z_real)
                 arm.move_joints(arm.q_cmd, grip=GRIP_CLOSED, speed=JOINT_SPEED)
-                arm.settle(0.8)
+                arm.settle(0.5)
                 z0 = max(p[2], z_grasp)
                 if rec is not None:
                     # lift a little and look: the table should recede in the wrist view. If it
@@ -566,9 +797,12 @@ def main():
                     w_depth = latest_wrist(rec.dir, time.time())
                     line(pl, arm, [*cheese, z0], [*cheese, z0 + LIFT_CHECK_MM], tip_floor=floor)
                     arm.settle(0.4)
-                    sim = wrist_similarity(w_depth, latest_wrist(rec.dir, time.time()))
-                    say(f"lift check: wrist view similarity {sim:.2f}", lift_similarity=sim)
-                    if sim >= LIFTED_SIMILARITY:
+                    w_lift = latest_wrist(rec.dir, time.time())
+                    # no wrist frame (camera busy or unplugged; run 100307 crashed here): no check
+                    sim = wrist_similarity(w_depth, w_lift) if w_depth is not None and w_lift is not None else None
+                    say(f"lift check: wrist view similarity {sim:.2f}" if sim is not None else
+                        "lift check skipped: no wrist frame", lift_similarity=sim)
+                    if sim is not None and sim >= LIFTED_SIMILARITY:
                         line(pl, arm, [*cheese, z0 + LIFT_CHECK_MM], [*cheese, z0], tip_floor=floor)
                         arm.move_joints(arm.q_cmd, grip=P["grip_open"])
                         arm.settle(0.5)
@@ -586,18 +820,20 @@ def main():
                 if P["z_drop"] < z_over:
                     line(pl, arm, [*drop, z_over], [*drop, P["z_drop"]], tip_floor=P["z_drop"] - 5)
                     q_drop = arm.q_cmd.copy()
-                arm.settle(1.0)
+                arm.settle(0.5)
                 held_img = latest_wrist(rec.dir, time.time()) if rec is not None else None
                 arm.move_joints(q_drop, grip=P["grip_open"])
                 for d in (6, -6, 6, -6, 0):                     # small wrist shakes to release shreds
                     arm.move_joints(np.r_[q_drop[:4], q_drop[4] + d], speed=60.0)
                 arm.move_joints(q_drop, grip=GRIP_CLOSED)       # same pose and fingers as before: compare
-                arm.settle(0.6)
-                g = {"attempt": attempt, "z_grasp_mm": z_grasp, "z_tip_real_mm": round(z_real, 1),
+                arm.settle(0.4)
+                g = {"attempt": attempt, "pick_table_mm": np.round(cheese, 1).tolist(),
+                     "z_grasp_mm": z_grasp, "z_tip_real_mm": round(z_real, 1),
                      "grip_open": P["grip_open"], "held": None}
                 after_img = latest_wrist(rec.dir, time.time()) if rec is not None else None
-                if vlm is not None and held_img is not None and after_img is not None:
-                    g.update(vlm.release(held_img, after_img, ing))
+                if held_img is not None and after_img is not None:   # pixels always, MiniCPM if on
+                    g.update(vlm.release(held_img, after_img, ing) if vlm is not None
+                             else release_change(held_img, after_img))
                 transfers.append(g)
                 if P["z_drop"] < z_over:                    # back up before going anywhere
                     line(pl, arm, [*drop, P["z_drop"]], [*drop, z_over], tip_floor=P["z_drop"] - 5)
@@ -607,7 +843,7 @@ def main():
                 if g["held"] is not False:              # delivered something, or can't tell: done
                     break
             extra["transfers"] = transfers
-            arm.settle(0.5)
+            arm.settle(0.3)
             outcome, reason = "completed", None
     except Trip as e:
         # a stop before the arm moved says nothing about the skill: keep it out of the failures
@@ -616,7 +852,9 @@ def main():
         reason = str(e)
         say(f"SAFETY STOP: {e}")
     except Exception as e:                       # unexpected: still go back to rest and record
-        outcome, reason = "failure", f"{type(e).__name__}: {e}"
+        # before the arm connected (e.g. a servo bus read error) it says nothing about the skill
+        outcome = "precheck_stop" if arm.robot is None and not arm.dry else "failure"
+        reason = f"{type(e).__name__}: {e}"
         say(f"ERROR: {reason}")
     finally:
         reached_rest = False
@@ -637,9 +875,9 @@ def main():
                 arm.move_joints(q_rest, grip=g_rest)
                 arm.settle(0.5)
                 reached_rest = True
-        except Trip as e:
-            say(f"could not reach rest ({e}); holding - support the arm, then cut power")
-            outcome, reason = "failure", (reason or "") + f" | rest not reached: {e}"
+        except Exception as e:                    # Trip, or the bus failing: record it either way
+            say(f"could not reach rest ({type(e).__name__}: {e}); holding - support the arm, then cut power")
+            outcome, reason = "failure", (reason or "") + f" | rest not reached: {type(e).__name__}: {e}"
         finally:
             if reached_rest or arm.robot is None:
                 arm.disconnect()
@@ -658,7 +896,8 @@ def main():
                 o_a, img_a = overhead()
                 patch_after = target_patch(img_a, drop_px, P["patch_half_px"])
                 measure = new_cheese_mm2 if P["label"] == "white" else changed_mm2
-                mm2 = measure(patch_before, patch_after, mm_per_px_at(drop_px))
+                trays_px = tray_mask([o_b, o_a], img_a.shape, drop_px, P["patch_half_px"])
+                mm2 = measure(patch_before, patch_after, mm_per_px_at(drop_px), exclude=trays_px)
                 cv2.imwrite(str(rec.dir / "target_before.jpg"), patch_before)
                 cv2.imwrite(str(rec.dir / "target_after.jpg"), patch_after)
                 extra["delivered_mm2"] = mm2
@@ -673,8 +912,16 @@ def main():
                                                   "the change at the target is not a clean placement")
                 elif moved is not None and moved > TRAY_NUDGED_MM and outcome == "success":
                     outcome, reason = "partial_success", f"placed, but the {ing} tray was pushed {moved:.0f} mm"
-                held = any(t.get("held") for t in extra.get("transfers", []))
-                extra["needs_review"] = bool(outcome == "failure" and held)    # held, but not at the target
+                tr = extra.get("transfers", [])
+                held = any(t.get("held") for t in tr)
+                if tr and all(t.get("held") is False for t in tr) and outcome != "failure":
+                    # the gripper was seen empty every time: the change at the target is something
+                    # else (run 104942: the pizza was moved ~6 cm, labelled 11375 mm2 "success")
+                    outcome, reason = "failure", (f"release check saw an empty gripper, but {mm2:.0f} mm2 changed "
+                                                  "at the target (pizza moved, hand?)")
+                    extra["needs_review"] = True
+                else:
+                    extra["needs_review"] = bool(outcome == "failure" and held)    # held, not at the target
                 say(f"new {ing} at the '{a.drop}' target: {mm2:.0f} mm2 -> {outcome}"
                     f"{'  -> REVIEW (held but not at the target)' if extra['needs_review'] else ''}")
         elif outcome == "ok":

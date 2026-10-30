@@ -9,6 +9,7 @@ out/
 token-factory/
 
 # Local captures, robot run data, and generated evaluation output
+robot/.arm.lock
 robot/logs/
 robot/trials/
 testdata/frames/
