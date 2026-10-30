@@ -1,6 +1,6 @@
 """Speed / precision / success table, with vs. without MiniCPM -> robot/trials/COMPARISON_TABLE.md
 
-    PY=~/Desktop/pizza_hackathon/le-robot-default/lerobot/.venv/bin/python
+    PY=~/Desktop/pizza_hackathon/projects/le-robot-default/lerobot/.venv/bin/python
     $PY robot/compare_table.py
 
 Uses the valid A/B episodes (note "A/B MiniCPM: with|without", no ab_invalid mark). Per run:

@@ -1,6 +1,6 @@
 """Convert recorded trials (robot/trials/) into a LeRobot dataset for training.
 
-    PY=~/Desktop/pizza_hackathon/le-robot-default/lerobot/.venv/bin/python
+    PY=~/Desktop/pizza_hackathon/projects/le-robot-default/lerobot/.venv/bin/python
     $PY robot/trials_to_lerobot.py                          # every *_pick trial where the arm moved
     $PY robot/trials_to_lerobot.py --kinds salami_pick --outcomes success --out robot/datasets/salami_good
 

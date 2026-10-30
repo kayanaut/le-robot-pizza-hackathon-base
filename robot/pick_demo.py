@@ -2,7 +2,7 @@
 
 Run with the LeRobot venv while `pizza-vision live` is serving observations (3 fps is enough):
 
-    PY=~/Desktop/pizza_hackathon/le-robot-default/lerobot/.venv/bin/python
+    PY=~/Desktop/pizza_hackathon/projects/le-robot-default/lerobot/.venv/bin/python
     $PY robot/pick_demo.py --dry-run                     # plan + checks only, nothing moves
     $PY robot/pick_demo.py --mode hover-check            # visit the hover points at safe height
     $PY robot/pick_demo.py                               # cheese (default) on the centre
